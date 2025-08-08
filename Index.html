@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"/>
+    <?!= include('CSS'); ?>
+  </head>
+  <body>
+    <div id="app-loader" class="container"><article aria-busy="true">Memuat Aplikasi TKIT Ar-Royyan...</article></div>
+    <main id="login-page" class="container page" style="display: none;"><article><hgroup><h1>🌈 Keuangan Komite TKIT Ar-Royyan</h1><h2>Silakan Masuk</h2></hgroup><div id="login-options"><form id="pin-login-form"><label for="pin-email">Email</label><input type="email" id="pin-email" name="email" placeholder="Masukkan email Anda" required><label for="pin-code">PIN</label><input type="password" id="pin-code" name="pin" placeholder="Masukkan PIN Anda" required><button type="submit" id="pin-login-button">Masuk dengan PIN</button></form><hr><button id="google-login-button" class="secondary outline">Masuk dengan Akun Google (Pemilik)</button></div></article></main>
+
+    <div id="main-app" style="display: none;">
+      <header class="container app-header"><nav><ul><li><strong>🌈 TKIT Ar-Royyan</strong></li></ul><ul><li id="nav-links"></li><li><a href="<?= ScriptApp.getService().getUrl() ?>" target="_top" role="button" class="contrast">Keluar</a></li></ul></nav></header>
+      <main id="main-content" class="container">
+        <div id="error-banner" class="notice-banner" style="display:none;" role="alert"></div>
+        <div id="success-banner" class="notice-banner" style="display:none;" role="alert"></div>
+        
+        <section id="dashboard-page" class="page"></section>
+        <section id="transactions-page" class="page" style="display: none;"></section>
+        <section id="transactiontypes-page" class="page" style="display: none;"></section>
+        <section id="users-page" class="page" style="display: none;"></section>
+        <section id="members-page" class="page" style="display: none;"></section>
+        <section id="feetypes-page" class="page" style="display: none;"></section>
+        <section id="classes-page" class="page" style="display: none;"></section>
+        
+        <dialog id="user-modal">
+            <article><header><a href="#close" aria-label="Close" class="close"></a><h3 id="user-modal-title"></h3></header>
+                <form id="user-form" autocomplete="off">
+                    <label for="user-pname">Nama Lengkap</label><input type="text" id="user-pname" name="pname" required>
+                    <label for="user-email">Email</label><input type="email" id="user-email" name="email" required>
+                    <label for="user-pin">PIN</label><input type="number" id="user-pin" name="pin" placeholder="Contoh: 123456"><small>PIN hanya untuk peran Clerk & Overseer. Kosongkan untuk Admin.</small>
+                    <div class="grid">
+                        <label for="user-phone">No. Telepon</label><input type="tel" id="user-phone" name="phone">
+                        <label for="user-role">Peran</label><select id="user-role" name="role" required></select>
+                    </div>
+                    <label for="user-address">Alamat</label><textarea id="user-address" name="address"></textarea>
+                    
+                    <div id="user-class-container" style="display: none;">
+                      <label for="user-class-search">Kelas yang Ditugaskan</label>
+                      <div class="searchable-dropdown">
+                        <input type="text" id="user-class-search" placeholder="Ketik untuk mencari kelas..." autocomplete="off">
+                        <div class="dropdown-content" id="user-class-options"></div>
+                      </div>
+                    </div>
+
+                    <div class="grid">
+                        <label for="user-start-date">Tanggal Mulai</label><input type="date" id="user-start-date" name="startDate" required>
+                        <label for="user-end-date">Tanggal Selesai</label><input type="date" id="user-end-date" name="endDate" placeholder="Kosongkan jika selamanya">
+                    </div>
+                    <footer><button type="submit" class="primary">Simpan Pengguna</button></footer>
+                </form>
+            </article>
+        </dialog>
+        
+        </main>
+    </div>
+    <?!= include('JavaScript'); ?>
+  </body>
+</html>

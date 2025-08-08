@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"/>
+    <?!= include('CSS'); ?>
+  </head>
+  <body>
+    <div id="app-loader" class="container"><article aria-busy="true">Memuat Aplikasi TKIT Ar-Royyan...</article></div>
+    <main id="login-page" class="container page" style="display: none;"></main>
+
+    <div id="main-app" style="display: none;">
+      <header class="container app-header"><nav><ul><li><strong>🌈 TKIT Ar-Royyan</strong></li></ul><ul><li id="nav-links"></li><li><a href="#" role="button" id="logout-button" class="contrast">Keluar</a></li></ul></nav></header>
+      <main id="main-content" class="container">
+        <div id="error-banner" class="notice-banner" style="display:none;" role="alert"></div>
+        <div id="success-banner" class="notice-banner" style="display:none;" role="alert"></div>
+        
+        <section id="dashboard-page" class="page">
+          <h2>Dashboard</h2>
+          <div class="grid" id="dashboard-filters"><input type="date" id="dash-start-date"><input type="date" id="dash-end-date"><select id="dash-class-filter"></select><button id="dash-apply-filter">Filter Data</button></div>
+          <div class="grid"><article><h4>Saldo Saat Ini</h4><h2 id="balance-display">Rp 0</h2></article><article><h4>Total Transaksi</h4><h2 id="transaction-count-display">0</h2></article></div>
+          
+          <div id="lookerstudio-container">
+            <article>
+              <h4>Laporan Rekapitulasi</h4>
+              <iframe
+                id="lookerstudio-iframe"
+                width="100%"
+                height="450"
+                src=""
+                frameborder="0"
+                style="border:0"
+                allowfullscreen>
+              </iframe>
+              <small>Data Pada Laporan Rekapitulasi akan di refresh setiap 15 menit.</small>
+            </article>
+          </div>
+          
+          <h3>Transaksi Terbaru</h3>
+          <figure><table id="recent-transactions-table"><thead></thead><tbody></tbody></table></figure>
+        </section>
+
+        </main>
+    </div>
+    <?!= include('JavaScript'); ?>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      body { font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+      p { font-size: 1.2em; }
+    </style>
+  </head>
+  <body>
+    <p>Mengesahkan akun Google Anda...<br/><small>Jendela ini akan tertutup secara otomatis.</small></p>
+    <script>
+      // This script runs inside the popup window.
+      // Its only job is to call a server function to trigger the auth flow.
+      window.onload = function() {
+        google.script.run
+          .withSuccessHandler(function() {
+            // After the user successfully approves, close the popup.
+            window.close();
+          })
+          .withFailureHandler(function() {
+            // Also close the popup on failure.
+            window.close();
+          })
+          .forceLogin();
+      };
+    </script>
+  </body>
+</html>

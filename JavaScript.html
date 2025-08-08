@@ -1,0 +1,277 @@
+<script>
+    let userCredentials = null; 
+
+    const server = { 
+      call: (request) => new Promise((resolve, reject) => {
+        request.credentials = userCredentials;
+        google.script.run.withSuccessHandler(response => { if (response && response.status === 'success') { resolve(response.data); } else if (response) { reject(new Error(response.message)); } else { reject(new Error("Server returned an empty response.")); } }).withFailureHandler(error => reject(error)).processRequest(request); 
+      }) 
+    };
+    
+    let currentUser = null, transactionTypes = [], classList = [], isSubmitting = false;
+    const pageState = { transactions: { currentPage: 1, filters: { searchTerm: '', startDate: '', endDate: '' } }, users: { currentPage: 1, filters: { searchTerm: '' } }, members: { currentPage: 1, filters: { searchTerm: '' } } };
+    let searchDebounce;
+    
+    // --- HELPER FUNCTIONS ---
+    const showPage = (pageId) => { document.querySelectorAll('.page').forEach(p => p.style.display = 'none'); const page = document.getElementById(pageId); if (page) { page.style.display = 'block'; document.querySelectorAll('#nav-links a').forEach(a => a.classList.remove('active')); const navLink = document.querySelector(`#nav-links a[data-page="${pageId}"]`); if (navLink) navLink.classList.add('active'); } };
+    const showLoader = (isBusy) => { const main = document.getElementById('main-content'); if (main) main.setAttribute('aria-busy', String(isBusy)); };
+    const showNotice = (type, message) => { const bannerId = type === 'success' ? 'success-banner' : 'error-banner'; const banner = document.getElementById(bannerId); banner.textContent = (type === 'success' ? '🎉 ' : '😕 ') + message; banner.style.display = 'block'; setTimeout(() => { banner.style.display = 'none'; }, 6000); };
+    const openModal = (modalId) => document.getElementById(modalId).showModal();
+    const closeModal = (modalId) => document.getElementById(modalId).close();
+    const formatCurrency = (amount) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(amount);
+    const formatDate = (dateString) => new Date(dateString).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+    const formatMonth = (monthStr) => { const [year, month] = monthStr.split('-'); return new Date(year, month - 1).toLocaleDateString('id-ID', { month: 'short', year: 'numeric' }); };
+
+    // --- INITIALIZATION ---
+    document.addEventListener('DOMContentLoaded', async () => {
+        try {
+            const user = await server.call({ action: 'getUserInfo' });
+            if (user && user.isAuthenticated) {
+                initApp(user);
+                return;
+            }
+        } catch(e) { /* Ignore errors */ }
+        
+        document.getElementById('app-loader').style.display = 'none';
+        document.getElementById('login-page').style.display = 'block';
+        setupEventListeners();
+    });
+    
+async function initApp(user) {
+    currentUser = user;
+    document.getElementById('app-loader').style.display = 'none';
+    document.getElementById('login-page').style.display = 'none';
+    document.getElementById('main-app').style.display = 'block';
+    
+    setupNavigation();
+    setupEventListeners();
+    try {
+        await Promise.all([loadTransactionTypes(), loadClasses()]);
+    } catch (error) { showNotice('error', 'Failed to load app configuration. ' + error.message); return; }
+    
+    // This line is corrected to read from the newly generated links
+    const firstPage = document.querySelector('#nav-links a')?.dataset.page || 'dashboard-page';
+    await loadPageContent(firstPage);
+}
+
+    // --- SETUP FUNCTIONS ---
+    // function setupNavigation() {
+    //     const navLinksContainer = document.getElementById('nav-links');
+    //     navLinksContainer.innerHTML = currentUser.navLinks.map(item => `<li><a href="#" data-page="${item.page}">${item.title}</a></li>`).join('');
+    //     navLinksContainer.addEventListener('click', (e) => { if (e.target.tagName === 'A') { e.preventDefault(); loadPageContent(e.target.dataset.page); } });
+    // };
+
+    function setupNavigation() {
+    const navLinksContainer = document.getElementById('nav-links');
+    const role = currentUser.role;
+    const navItems = { 
+        'Dashboard': { page: 'dashboard-page', roles: ['Administrator', 'Overseer', 'Clerk'] }, 
+        'Transaksi': { page: 'transactions-page', roles: ['Administrator', 'Overseer', 'Clerk'] },
+        'Jenis Transaksi': { page: 'transactiontypes-page', roles: ['Administrator', 'Overseer'] }, 
+        'Pengguna': { page: 'users-page', roles: ['Administrator', 'Overseer'] }, 
+        'Anggota': { page: 'members-page', roles: ['Administrator', 'Overseer', 'Clerk'] }, 
+        'Jenis Iuran': { page: 'feetypes-page', roles: ['Administrator', 'Overseer']}, 
+        'Kelas': { page: 'classes-page', roles: ['Administrator', 'Overseer'] }, 
+    };
+    navLinksContainer.innerHTML = Object.entries(navItems)
+        .filter(([, item]) => item.roles.includes(role))
+        .map(([title, item]) => `<li><a href="#" data-page="${item.page}">${title}</a></li>`).join('');
+
+    navLinksContainer.addEventListener('click', (e) => { 
+        if (e.target.tagName === 'A') { 
+            e.preventDefault(); 
+            loadPageContent(e.target.dataset.page); 
+        } 
+    });
+};
+
+    function setupEventListeners() {
+        const addListener = (id, event, handler) => { const element = document.getElementById(id); if (element) { element.addEventListener(event, handler); } };
+        
+        addListener('google-login-button', 'click', () => location.reload() );
+        addListener('pin-login-form', 'submit', handlePinLogin);
+        
+        const logoutButton = document.getElementById('logout-button');
+        if(logoutButton) {
+            logoutButton.addEventListener('click', (e) => {
+                e.preventDefault();
+                showLoader(true);
+                window.top.location.reload();
+            });
+        }
+        
+        const handleSearch = (stateObject, renderFunc) => (e) => { clearTimeout(searchDebounce); searchDebounce = setTimeout(() => { stateObject.filters.searchTerm = e.target.value; renderFunc(1); }, 300); };
+        addListener('trans-search-input', 'input', handleSearch(pageState.transactions, renderTransactions));
+        addListener('user-search-input', 'input', handleSearch(pageState.users, renderUsers));
+        addListener('member-search-input', 'input', handleSearch(pageState.members, renderMembersList));
+        addListener('dash-apply-filter', 'click', renderDashboard);
+        addListener('trans-apply-filter', 'click', () => { pageState.transactions.filters.startDate = document.getElementById('trans-start-date').value; pageState.transactions.filters.endDate = document.getElementById('trans-end-date').value; renderTransactions(1); });
+        addListener('add-transaction-btn', 'click', () => openTransactionModal());
+        addListener('transaction-form', 'submit', handleSaveTransaction);
+        addListener('add-transtype-btn', 'click', () => openTransactionTypeModal());
+        addListener('transtype-form', 'submit', handleSaveTransactionType);
+        addListener('add-user-btn', 'click', () => openUserModal());
+        addListener('user-form', 'submit', handleSaveUser);
+        addListener('add-member-btn', 'click', () => openMemberModal());
+        addListener('member-form', 'submit', handleSaveMember);
+        addListener('add-class-btn', 'click', () => { document.getElementById('class-form').reset(); openModal('class-modal'); });
+        addListener('class-form', 'submit', handleSaveClass);
+        addListener('add-feetype-btn', 'click', () => openFeeTypeModal());
+        addListener('feetype-form', 'submit', handleSaveFeeType);
+        addListener('payment-class-selector', 'change', renderMembers);
+        addListener('payment-form', 'submit', handleRecordPayment);
+        document.querySelectorAll('.close').forEach(el => el.addEventListener('click', (e) => { e.preventDefault(); e.target.closest('dialog').close(); }));
+    }
+
+    // --- LOGIN HANDLER ---
+    async function handlePinLogin(e) {
+        e.preventDefault();
+        if (isSubmitting) return;
+        isSubmitting = true;
+        showLoader(true);
+        const form = e.target;
+        form.querySelector('button').disabled = true;
+        
+        const credentials = {
+            email: form.elements.email.value,
+            pin: form.elements.pin.value
+        };
+
+        userCredentials = credentials;
+
+        try {
+            const user = await server.call({ action: 'getUserInfo' });
+            if (user && user.isAuthenticated) {
+                initApp(user);
+            } else {
+                userCredentials = null;
+                showNotice('error', user.message || 'Login failed.');
+            }
+        } catch (error) {
+            userCredentials = null;
+            showNotice('error', error.message);
+        } finally {
+            isSubmitting = false;
+            showLoader(false);
+            form.querySelector('button').disabled = false;
+        }
+    }
+
+    // --- PAGE & DATA RENDERING ---
+    async function loadPageContent(pageId) { showPage(pageId); showLoader(true); try { switch (pageId) { case 'dashboard-page': await renderDashboard(); break; case 'transactions-page': await renderTransactions(); break; case 'transactiontypes-page': await renderTransactionTypes(); break; case 'users-page': await renderUsers(); break; case 'members-page': await renderMembers(); break; case 'feetypes-page': await renderFeeTypes(); break; case 'classes-page': await renderClasses(); break; } } catch (error) { showNotice('error', error.message); }  finally { showLoader(false); } }
+    function renderPaginationControls(elementId, state, totalRecords, renderFunction) { const container = document.getElementById(elementId); if (!container) return; const totalPages = Math.ceil(totalRecords / 15); if (totalPages <= 1) { container.innerHTML = ''; return; } container.innerHTML = `<button id="${elementId}-prev" ${state.currentPage === 1 ? 'disabled' : ''}>&laquo; Sebelumnya</button><span>Halaman ${state.currentPage} dari ${totalPages}</span><button id="${elementId}-next" ${state.currentPage === totalPages ? 'disabled' : ''}>Berikutnya &raquo;</button>`; document.getElementById(`${elementId}-prev`).onclick = () => { if (state.currentPage > 1) renderFunction(state.currentPage - 1); }; document.getElementById(`${elementId}-next`).onclick = () => { if (state.currentPage < totalPages) renderFunction(state.currentPage + 1); }; }
+    async function renderDashboard() { const dashClassFilter = document.getElementById('dash-class-filter'); if (dashClassFilter) { const selectedClass = dashClassFilter.value; dashClassFilter.innerHTML = '<option value="">Semua Kelas</option>' + classList.map(c => `<option value="${c}">${c}</option>`).join(''); dashClassFilter.value = selectedClass; } const filters = { class: dashClassFilter?.value || '', startDate: document.getElementById('dash-start-date')?.value, endDate: document.getElementById('dash-end-date')?.value }; const data = await server.call({ action: 'getDashboardData', payload: filters }); document.getElementById('balance-display').textContent = formatCurrency(data.balance); document.getElementById('transaction-count-display').textContent = data.transactionCount; const table = document.getElementById('recent-transactions-table'); table.querySelector('tbody').innerHTML = data.latestTransactions.length ? data.latestTransactions.map(t => { const type = t.type || ''; return `<tr><td>${formatDate(t.timestamp)}</td><td>${t.transactionname}</td><td><span class="tag ${type.toLowerCase()}">${type}</span></td><td>${formatCurrency(t.nominal)}</td><td>${t.class}</td></tr>`}).join('') : '<tr><td colspan="5">Tidak ada transaksi untuk ditampilkan.</td></tr>'; }
+    async function renderTransactions(page = 1) { pageState.transactions.currentPage = page; const { data, totalRecords } = await server.call({ action: 'getTransactions', payload: { page, ...pageState.transactions.filters } }); const table = document.getElementById('transactions-table'); table.querySelector('thead').innerHTML = '<tr><th>Tanggal</th><th>Nama / Detail</th><th>Tipe</th><th>Nominal</th><th>Kelas</th><th>Pengguna</th><th>Aksi</th></tr>'; table.querySelector('tbody').innerHTML = data.length ? data.map(t => { const type = t.type; let buttons = ''; if(currentUser.role === 'Administrator') { buttons += `<span class="action-button delete" onclick="handleDeleteTransaction('${t.id}')">🗑️</span>`; } if((currentUser.role === 'Administrator' || (currentUser.role === 'Clerk' && currentUser.email === t.useremail)) && !t.feeid){ buttons = `<span class="action-button edit" onclick="openTransactionModal('${t.id}')">✏️</span>` + buttons; } return `<tr><td>${formatDate(t.timestamp)}</td><td><b>${t.transactionname}</b><br><small>${t.details || ''}</small></td><td><span class="tag ${type.toLowerCase()}">${type}</span></td><td>${formatCurrency(t.nominal)}</td><td>${t.class}</td><td>${t.useremail}</td><td><div class="action-buttons">${buttons}</div></td></tr>`}).join('') : '<tr><td colspan="7">Tidak ada transaksi ditemukan.</td></tr>'; renderPaginationControls('trans-pagination', pageState.transactions, totalRecords, renderTransactions); }
+    async function renderTransactionTypes() { const types = await server.call({ action: 'getTransactionTypes' }); const table = document.getElementById('transtypes-table'); table.querySelector('thead').innerHTML = '<tr><th>Nama Transaksi</th><th>Jenis</th><th>Aksi</th></tr>'; table.querySelector('tbody').innerHTML = types.length ? types.map(t => `<tr><td>${t.transactionname}</td><td><span class="tag ${t.type.toLowerCase()}">${t.type}</span></td><td><div class="action-buttons"><span class="action-button delete" onclick="handleDeleteTransactionType('${t.transactionname}')">🗑️</span></div></td></tr>`).join('') : '<tr><td colspan="3">Belum ada nama transaksi yang dibuat.</td></tr>'; }
+    async function renderUsers(page = 1) { pageState.users.currentPage = page; const { data, totalRecords } = await server.call({ action: 'getUsers', payload: { page, ...pageState.users.filters } }); const table = document.getElementById('users-table'); table.querySelector('thead').innerHTML = '<tr><th>Info Pengguna</th><th>Kontak</th><th>Peran & Kelas</th><th>Aksi</th></tr>'; table.querySelector('tbody').innerHTML = data.length ? data.map(u => `<tr><td><b>${u.personname}</b><br><small>${u.email}</small></td><td>${u.phonenumber || ''}<br><small>${u.address || ''}</small></td><td><b>${u.role}</b><br><small>Kelas: ${u.assignedclass || 'N/A'}</small></td><td><div class="action-buttons"><span class="action-button edit" onclick="openUserModal('${u.email}')">✏️</span>${currentUser.role === 'Administrator' && currentUser.email !== u.email ? `<span class="action-button delete" onclick="handleDeleteUser('${u.email}')">🗑️</span>` : ''}</div></td></tr>`).join('') : '<tr><td colspan="4">Tidak ada pengguna ditemukan.</td></tr>'; renderPaginationControls('user-pagination', pageState.users, totalRecords, renderUsers); }
+    async function renderMembers() { const classSelector = document.getElementById('payment-class-selector'); if (currentUser.role === 'Clerk') { classSelector.innerHTML = `<option value="${currentUser.assignedClass}">${currentUser.assignedClass}</option>`; classSelector.disabled = true; classSelector.value = currentUser.assignedClass; } else { const selectedValue = classSelector.value; classSelector.innerHTML = '<option value="All Classes">Semua Kelas</option>' + classList.map(c => `<option value="${c}">${c}</option>`).join(''); classSelector.value = selectedValue || 'All Classes'; classSelector.disabled = false; } const selectedClass = classSelector.value; const container = document.getElementById('payment-grid-container'); document.getElementById('member-pagination').innerHTML = ''; if (!selectedClass) { container.innerHTML = '<article><p>Silakan pilih kelas untuk ditampilkan.</p></article>'; return; } if (selectedClass === 'All Classes') { await renderMembersList(); return; } showLoader(true); try { const { grid, feeHeaders } = await server.call({ action: 'getPaymentStatus', payload: { className: selectedClass } }); if (grid.length === 0) { container.innerHTML = '<article><p>Tidak ada anggota di kelas ini.</p></article>'; return; } let tableHTML = '<table><thead><tr><th>Nama Anggota</th><th>Status</th>'; feeHeaders.forEach(fee => { tableHTML += `<th>${fee.feename}</th>`; }); tableHTML += '</tr></thead><tbody>'; grid.forEach(member => { let statusClass = member.overallStatus.replace(/\s+/g, '-').toLowerCase(); if (member.overallStatus.startsWith('Lunas s.d.')) { statusClass = 'lunas-forward'; } tableHTML += `<tr><td><b>${member.memberName}</b><br><small>${member.parentName || ''}</small></td><td><span class="status ${statusClass}">${member.overallStatus}</span></td>`; feeHeaders.forEach(fee => { const statusBlock = member.statuses.find(s => s.feeId === fee.feeid); if (!statusBlock || statusBlock.statuses.length === 0) { tableHTML += '<td>-</td>'; return; } if (fee.frequency === 'Bulanan') { const unpaidMonths = statusBlock.statuses.filter(s => !s.isPaid); if (unpaidMonths.length === 0) { tableHTML += '<td><span class="tag credit">Lunas</span></td>'; } else { const nextMonthToPay = unpaidMonths[unpaidMonths.length -1]; const balance = nextMonthToPay.balance; const statusText = balance < fee.amount ? `Kurang ${formatCurrency(balance)}` : formatMonth(nextMonthToPay.month); tableHTML += `<td><button class="pay-button" onclick="openPaymentModal('${member.memberId}', '${fee.feeid}', '${nextMonthToPay.month}')">${statusText}</button></td>`; } } else { const oneTimeStatus = statusBlock.statuses[0]; if (oneTimeStatus.isPaid) { tableHTML += '<td><span class="tag credit">Lunas</span></td>'; } else { const statusText = oneTimeStatus.balance < fee.amount ? `Kurang ${formatCurrency(oneTimeStatus.balance)}` : `Bayar`; tableHTML += `<td><button class="pay-button" onclick="openPaymentModal('${member.memberId}', '${fee.feeid}')">${statusText}</button></td>`; } } }); tableHTML += '</tr>'; }); tableHTML += '</tbody></table>'; container.innerHTML = tableHTML; } catch (error) { showNotice('error', error.message); } finally { showLoader(false); } }
+    async function renderMembersList(page = 1) { pageState.members.currentPage = page; const { data, totalRecords } = await server.call({ action: 'getMembers', payload: { page, ...pageState.members.filters } }); const container = document.getElementById('payment-grid-container'); let tableHTML = '<table><thead><tr><th>Nama Anggota</th><th>Orang Tua</th><th>Kelas</th><th>Aksi</th></tr></thead><tbody>'; tableHTML += data.length ? data.map(m => `<tr><td>${m.membername}</td><td>${m.parentname || ''}</td><td>${m.classname}</td><td><div class="action-buttons"><span class="action-button edit" onclick="openMemberModal('${m.memberid}')">✏️</span><span class="action-button delete" onclick="handleDeleteMember('${m.memberid}')">🗑️</span></div></td></tr>`).join('') : '<tr><td colspan="4">Tidak ada anggota ditemukan.</td></tr>'; tableHTML += '</tbody></table>'; container.innerHTML = tableHTML; renderPaginationControls('member-pagination', pageState.members, totalRecords, renderMembersList); }
+    async function renderClasses() { await loadClasses(); const table = document.getElementById('classes-table'); table.querySelector('thead').innerHTML = '<tr><th>Nama Kelas</th><th>Aksi</th></tr>'; table.querySelector('tbody').innerHTML = classList.length ? classList.map(c => `<tr><td>${c}</td><td><div class="action-buttons"><span class="action-button delete" onclick="handleDeleteClass('${c}')">🗑️</span></div></td></tr>`).join('') : '<tr><td colspan="2">Belum ada kelas ditambahkan.</td></tr>'; }
+    async function renderFeeTypes() { const feeTypes = await server.call({ action: 'getFeeTypes' }); const table = document.getElementById('feetypes-table'); table.querySelector('thead').innerHTML = '<tr><th>Nama Iuran</th><th>Frekuensi</th><th>Nominal</th><th>Kelas</th><th>Masa Berlaku</th><th>Aksi</th></tr>'; table.querySelector('tbody').innerHTML = feeTypes.length ? feeTypes.map(f => `<tr><td>${f.feename}</td><td>${f.frequency}</td><td>${formatCurrency(f.amount)}</td><td>${f.classname}</td><td>${f.startdate ? formatDate(f.startdate) : ''} - ${f.enddate ? formatDate(f.enddate) : 'Selamanya'}</td><td><div class="action-buttons"><span class="action-button edit" onclick="openFeeTypeModal('${f.feeid}')">✏️</span><span class="action-button delete" onclick="handleDeleteFeeType('${f.feeid}')">🗑️</span></div></td></tr>`).join('') : '<tr><td colspan="6">Belum ada jenis iuran yang ditambahkan.</td></tr>'; }
+    async function handleSaveTransaction(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { id: form.elements.id.value, Timestamp: form.elements.date.value, TransactionName: form.elements.name.value, Nominal: form.elements.nominal.value, Details: form.elements.details.value, Class: document.getElementById('trans-class-search').value }; try { const result = await server.call({ action: 'saveTransaction', payload }); showNotice('success', result); closeModal('transaction-modal'); if (document.getElementById('dashboard-page').style.display === 'block') renderDashboard(); if (document.getElementById('transactions-page').style.display === 'block') renderTransactions(1); } catch (error) { showNotice('error', error.message); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    /*
+    async function handleSaveUser(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { Email: form.elements.email.value, PersonName: form.elements.pname.value, PhoneNumber: form.elements.phone.value, Address: form.elements.address.value, Role: form.elements.role.value, AssignedClass: form.elements.class.value, StartDate: form.elements.startDate.value, EndDate: form.elements.endDate.value, PIN: form.elements['user-pin']?.value }; try { const result = await server.call({ action: 'saveUser', payload }); showNotice('success', result); closeModal('user-modal'); renderUsers(); } catch (error) { showNotice('error', `Save failed: ${error.message}`); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    */
+
+    async function handleSaveUser(e) {
+        e.preventDefault();
+        if (isSubmitting) return;
+        isSubmitting = true;
+        showLoader(true);
+        const form = e.target;
+        form.querySelector('button[type="submit"]').disabled = true;
+        
+        const payload = {
+            Email: form.elements.email.value,
+            PersonName: form.elements.pname.value,
+            PhoneNumber: form.elements.phone.value,
+            Address: form.elements.address.value,
+            Role: form.elements.role.value,
+            AssignedClass: document.getElementById('user-class-search').value, // Get value from the search input
+            StartDate: form.elements.startDate.value,
+            EndDate: form.elements.endDate.value,
+            PIN: form.elements['user-pin']?.value
+        };
+
+        try {
+            const result = await server.call({ action: 'saveUser', payload });
+            showNotice('success', result);
+            closeModal('user-modal');
+            renderUsers();
+        } catch (error) {
+            showNotice('error', `Save failed: ${error.message}`);
+        } finally {
+            isSubmitting = false;
+            showLoader(false);
+            form.querySelector('button[type="submit"]').disabled = false;
+        }
+    }
+
+
+
+    async function handleSaveMember(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { MemberID: form.elements['member-id'].value, MemberName: form.elements['member-name'].value, ParentName: form.elements['member-parent-name'].value, PhoneNumber: form.elements['member-phone'].value, Address: form.elements['member-address'].value, ClassName: form.elements['member-class'].value, JoinDate: form.elements['member-join-date'].value, }; try { const result = await server.call({ action: 'saveMember', payload }); showNotice('success', result); closeModal('member-modal'); await renderMembers(); } catch (error) { showNotice('error', `Save failed: ${error.message}`); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    async function handleSaveClass(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { ClassName: form.elements.className.value }; try { const result = await server.call({action: 'saveClass', payload}); showNotice('success', result); closeModal('class-modal'); await loadClasses(); renderClasses(); } catch (error) { showNotice('error', error.message); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    async function handleSaveFeeType(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const classSelect = form.elements['feetype-class']; const selectedClasses = [...classSelect.options].filter(option => option.selected).map(option => option.value); let finalClasses = selectedClasses.includes('All Classes') ? classList : selectedClasses; const payload = { FeeID: form.elements['feetype-id'].value, FeeName: form.elements['feetype-name'].value, Amount: form.elements['feetype-amount'].value, ClassNames: finalClasses, Frequency: form.elements['feetype-frequency'].value, StartDate: form.elements['feetype-start-date'].value, EndDate: form.elements['feetype-end-date'].value }; try { const result = await server.call({ action: 'saveFeeType', payload }); showNotice('success', result); closeModal('feetype-modal'); await renderFeeTypes(); } catch(err) { showNotice('error', err.message); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    async function handleRecordPayment(e) { e.preventDefault(); if (isSubmitting) return; isSubmitting = true; showLoader(true); const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { memberId: form.elements['payment-member-id'].value, feeId: form.elements['payment-fee-id'].value, month: form.elements['payment-month'].value, amount: form.elements['payment-amount'].value }; try { const result = await server.call({ action: 'recordPayment', payload }); showNotice('success', result); closeModal('payment-modal'); await renderMembers(); } catch(err) { showNotice('error', err.message); } finally { isSubmitting = false; showLoader(false); form.querySelector('button[type="submit"]').disabled = false; } }
+    async function openTransactionTypeModal() { document.getElementById('transtype-form').reset(); openModal('transactiontype-modal'); }
+    async function handleSaveTransactionType(e) { e.preventDefault(); if(isSubmitting) return; isSubmitting = true; const form = e.target; form.querySelector('button[type="submit"]').disabled = true; const payload = { TransactionName: form.elements['transtype-name'].value, Type: form.elements['transtype-type'].value }; try { const result = await server.call({ action: 'saveTransactionType', payload }); showNotice('success', result); await loadTransactionTypes(); renderTransactionTypes(); closeModal('transactiontype-modal'); } catch (err) { showNotice('error', err.message); } finally { isSubmitting = false; form.querySelector('button[type="submit"]').disabled = false; } }
+    function handleDeleteTransactionType(name) { if(confirm(`Anda yakin ingin menghapus Jenis Transaksi '${name}'?`)) { showLoader(true); server.call({ action: 'deleteTransactionType', payload: {name} }).then(async r => { showNotice('success', r); await loadTransactionTypes(); renderTransactionTypes(); }).catch(e => showNotice('error', e.message)).finally(() => showLoader(false)); } }
+    async function openTransactionModal(id = null) { const form = document.getElementById('transaction-form'); form.reset(); const generalTransTypes = transactionTypes; document.getElementById('trans-name').innerHTML = generalTransTypes.map(t => `<option value="${t.transactionname}">${t.transactionname}</option>`).join(''); setupSearchableDropdown('trans-class-search', 'trans-class-options', classList); if (id) { document.getElementById('transaction-modal-title').textContent = 'Ubah Transaksi'; const tx = await server.call({ action: 'getTransactionById', payload: { id } }); form.elements.id.value = tx.id; form.elements.date.value = new Date(tx.timestamp).toISOString().split('T')[0]; form.elements.name.value = tx.transactionname; form.elements.nominal.value = tx.nominal; form.elements.details.value = tx.details; document.getElementById('trans-class-search').value = tx.class; } else { document.getElementById('transaction-modal-title').textContent = 'Tambah Transaksi Lain'; form.elements.date.value = new Date().toISOString().split('T')[0]; if (currentUser.role === 'Clerk') document.getElementById('trans-class-search').value = currentUser.assignedClass; } openModal('transaction-modal'); }
+    function handleDeleteTransaction(id) { const message = "Anda yakin ingin menghapus catatan transaksi ini?"; if(confirm(message)) { showLoader(true); server.call({ action: 'deleteTransaction', payload: { id } }).then(result => { showNotice('success', result); if (document.getElementById('dashboard-page').style.display === 'block') { renderDashboard(); } else { renderTransactions(1); } renderMembers(); }).catch(err => showNotice('error', err.message)).finally(() => showLoader(false)); } }
+    /*
+    async function openUserModal(email = null) { const form = document.getElementById('user-form'); form.reset(); document.getElementById('user-role').innerHTML = ['Administrator', 'Overseer', 'Clerk'].map(r => `<option value="${r}">${r}</option>`).join(''); document.getElementById('user-class').innerHTML = '<option value="">-- Pilih Kelas --</option>' + classList.map(c => `<option value="${c}">${c}</option>`).join(''); if (email) { document.getElementById('user-modal-title').textContent = 'Ubah Data Pengguna'; const { data } = await server.call({ action: 'getUsers', payload: { page: 1, searchTerm: email }}); if (!data || data.length === 0) { showNotice('error', `User ${email} not found.`); return; } const user = data[0]; form.elements.email.value = user.email; form.elements.email.readOnly = true; form.elements.pname.value = user.personname; form.elements.phone.value = user.phonenumber; form.elements.address.value = user.address; form.elements.role.value = user.role; form.elements.class.value = user.assignedclass || ''; form.elements.startDate.value = new Date(user.startdate).toISOString().split('T')[0]; form.elements.endDate.value = user.enddate ? new Date(user.enddate).toISOString().split('T')[0] : ''; form.elements['user-pin'].value = user.pin || ''; } else { document.getElementById('user-modal-title').textContent = 'Tambah Pengguna Baru'; form.elements.email.readOnly = false; form.elements.startDate.value = new Date().toISOString().split('T')[0]; } form.querySelector('#user-role').dispatchEvent(new Event('change')); openModal('user-modal'); }
+    function handleDeleteUser(email) { if(confirm(`Anda yakin ingin menghapus pengguna ${email}?`)){ showLoader(true); server.call({ action: 'deleteUser', payload: {email} }).then(r => { showNotice('success', r); renderUsers(); }).catch(e => showNotice('error', e.message)).finally(() => showLoader(false)); } }
+    */
+
+    async function openUserModal(email = null) {
+        const form = document.getElementById('user-form');
+        form.reset();
+        document.getElementById('user-class-search').value = ''; // Clear the search input
+        
+        document.getElementById('user-role').innerHTML = ['Administrator', 'Overseer', 'Clerk'].map(r => `<option value="${r}">${r}</option>`).join('');
+        
+        // Setup the searchable dropdown
+        setupSearchableDropdown('user-class-search', 'user-class-options', classList);
+
+        if (email) {
+            document.getElementById('user-modal-title').textContent = 'Ubah Data Pengguna';
+            const { data } = await server.call({ action: 'getUsers', payload: { page: 1, searchTerm: email }});
+            if (!data || data.length === 0) { showNotice('error', `User ${email} not found.`); return; }
+            const user = data[0];
+            form.elements.email.value = user.email;
+            form.elements.email.readOnly = true;
+            form.elements.pname.value = user.personname;
+            form.elements.phone.value = user.phonenumber;
+            form.elements.address.value = user.address;
+            form.elements.role.value = user.role;
+            document.getElementById('user-class-search').value = user.assignedclass || ''; // Pre-fill the search input
+            form.elements.startDate.value = new Date(user.startdate).toISOString().split('T')[0];
+            form.elements.endDate.value = user.enddate ? new Date(user.enddate).toISOString().split('T')[0] : '';
+            form.elements['user-pin'].value = user.pin || '';
+        } else {
+            document.getElementById('user-modal-title').textContent = 'Tambah Pengguna Baru';
+            form.elements.email.readOnly = false;
+            form.elements.startDate.value = new Date().toISOString().split('T')[0];
+        }
+
+        const userClassContainer = document.getElementById('user-class-container');
+        const roleSelector = document.getElementById('user-role');
+        const checkRole = () => {
+             userClassContainer.style.display = roleSelector.value === 'Clerk' ? 'block' : 'none';
+        };
+        roleSelector.onchange = checkRole;
+        checkRole(); // Run once on open
+        
+        openModal('user-modal');
+    }
+
+    async function openMemberModal(memberId = null) { const form = document.getElementById('member-form'); form.reset(); document.getElementById('member-id').value = ''; form.elements['member-class'].innerHTML = '<option value="">-- Pilih Kelas --</option>' + classList.map(c => `<option value="${c}">${c}</option>`).join(''); if (memberId) { document.getElementById('member-modal-title').textContent = 'Ubah Data Anggota'; const { data } = await server.call({ action: 'getMembers', payload: { page: 1, searchTerm: memberId }}); if (!data || data.length === 0) { showNotice('error', `Member ${memberId} not found.`); return; } const member = data[0]; form.elements['member-id'].value = member.memberid; form.elements['member-name'].value = member.membername; form.elements['member-parent-name'].value = member.parentname; form.elements['member-phone'].value = member.phonenumber; form.elements['member-address'].value = member.address; form.elements['member-class'].value = member.classname; form.elements['member-join-date'].value = new Date(member.joindate).toISOString().split('T')[0]; } else { document.getElementById('member-modal-title').textContent = 'Tambah Anggota Baru'; form.elements['member-join-date'].value = new Date().toISOString().split('T')[0]; } openModal('member-modal'); }
+    function handleDeleteMember(memberId) { if(confirm(`Anda yakin ingin menghapus anggota ini?`)){ showLoader(true); server.call({ action: 'deleteMember', payload: {memberId} }).then(r => { showNotice('success', r); renderMembers(); }).catch(e => showNotice('error', e.message)).finally(() => showLoader(false)); } }
+    async function openPaymentModal(memberId, feeId, month = null) { const form = document.getElementById('payment-form'); form.reset(); const { grid, feeHeaders } = await server.call({ action: 'getPaymentStatus', payload: { className: document.getElementById('payment-class-selector').value } }); const member = grid.find(m => m.memberId === memberId); const fee = feeHeaders.find(f => f.feeid === feeId); const statusBlock = member.statuses.find(s => s.feeId === feeId); let status; if (month) { status = statusBlock.statuses.find(s => s.month === month); } else { status = statusBlock.statuses[0]; } form.elements['payment-member-id'].value = memberId; form.elements['payment-fee-id'].value = feeId; form.elements['payment-month'].value = month; document.getElementById('payment-info-fee').textContent = `${fee.feename} ${month ? '('+formatMonth(month)+')' : ''}`; document.getElementById('payment-info-member').textContent = member.memberName; document.getElementById('payment-info-due').textContent = formatCurrency(status.amountDue); document.getElementById('payment-info-paid').textContent = formatCurrency(status.amountPaid); document.getElementById('payment-info-balance').textContent = formatCurrency(status.balance); form.elements['payment-amount'].value = status.balance; form.elements['payment-amount'].max = status.balance; openModal('payment-modal'); }
+    function handleDeleteClass(className) { if (confirm(`Anda yakin ingin menghapus kelas '${className}'?`)) { showLoader(true); server.call({action: 'deleteClass', payload: {className}}).then(async r => { showNotice('success', r); await loadClasses(); renderClasses(); }).catch(e => showNotice('error', e.message)).finally(() => showLoader(false)); } }
+    async function openFeeTypeModal(feeId = null) { const form = document.getElementById('feetype-form'); form.reset(); form.elements['feetype-class'].innerHTML = '<option value="All Classes">Semua Kelas</option>' + classList.map(c => `<option value="${c}">${c}</option>`).join(''); if (feeId) { document.getElementById('feetype-modal-title').textContent = 'Ubah Jenis Iuran'; const feeTypes = await server.call({ action: 'getFeeTypes' }); const fee = feeTypes.find(f => f.feeid === feeId); form.elements['feetype-id'].value = fee.feeid; form.elements['feetype-name'].value = fee.feename; form.elements['feetype-amount'].value = fee.amount; form.elements['feetype-class'].value = fee.classname; form.elements['feetype-frequency'].value = fee.frequency; form.elements['feetype-start-date'].value = fee.startdate ? new Date(fee.startdate).toISOString().split('T')[0] : ''; form.elements['feetype-end-date'].value = fee.enddate ? new Date(fee.enddate).toISOString().split('T')[0] : ''; form.elements['feetype-class'].multiple = false; } else { document.getElementById('feetype-modal-title').textContent = 'Tambah Jenis Iuran Baru'; form.elements['feetype-class'].multiple = true; } openModal('feetype-modal'); }
+    function handleDeleteFeeType(feeId) { if(confirm('Anda yakin ingin menghapus jenis iuran ini?')){ showLoader(true); server.call({ action: 'deleteFeeType', payload: {feeId} }).then(r => {showNotice('success', r); renderFeeTypes();}).catch(e => showNotice('error', e.message)).finally(() => showLoader(false)); } }
+    async function loadTransactionTypes() { try { transactionTypes = await server.call({ action: 'getTransactionTypes' }); } catch (e) { showNotice('error', 'Failed to load transaction types.'); throw e; } }
+    async function loadClasses() { try { classList = await server.call({ action: 'getClasses' }); } catch (e) { showNotice('error', 'Failed to load class list.'); throw e; } }
+    function setupSearchableDropdown(inputId, contentId, items) { const input = document.getElementById(inputId); const content = document.getElementById(contentId); const filter = () => { const term = input.value.toLowerCase(); content.innerHTML = ''; items.filter(item => item.toLowerCase().includes(term)).forEach(item => { const a = document.createElement('a'); a.textContent = item; a.onclick = () => { input.value = item; content.style.display = 'none'; }; content.appendChild(a); }); }; input.onfocus = () => { filter(); content.style.display = 'block'; }; input.oninput = filter; document.addEventListener('click', (e) => { if (!e.target.closest('.searchable-dropdown')) content.style.display = 'none'; }); }
+</script>
